@@ -1,0 +1,13 @@
+# Actions are pinned; updates arrive as one grouped PR a month and go through CI like any change.
+# The cooldown skips releases younger than a week: most hijacked releases are pulled within days.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
