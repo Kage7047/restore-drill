@@ -1,0 +1,15 @@
+# Nightly: back up, then prove the backup restores. Install with the .timer next to it.
+[Unit]
+Description=Back up Postgres and prove the newest backup restores
+
+[Service]
+Type=oneshot
+User=postgres
+Environment=RESTORE_DRILL_PG_BIN=/usr/lib/postgresql/16/bin
+ExecStart=/usr/local/bin/restore-drill backup --dsn "dbname=app" --dir /var/backups/app
+ExecStart=/usr/local/bin/restore-drill drill --dir /var/backups/app --checks /etc/restore-drill/checks.sql \
+  --metrics /var/lib/node_exporter/textfile/restore_drill.prom
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/backups/app /var/lib/node_exporter/textfile
