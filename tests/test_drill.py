@@ -212,3 +212,18 @@ def test_a_password_reaches_pg_dump_only_through_the_environment() -> None:
     assert "s3cret" not in conninfo
     assert "sslrootcert=/ca.pem" in conninfo  # every other setting is kept, TLS ones included
     assert env["PGPASSWORD"] == "s3cret"
+
+
+def test_a_crashed_drill_still_reports_failure_and_writes_metrics(source: str, pg_bin: Path, tmp_path: Path) -> None:
+    backups, metrics, empty = tmp_path / "b", tmp_path / "drill.prom", tmp_path / "no-binaries"
+    empty.mkdir()
+    backup(source, backups, pg_bin)
+    code = main(["--pg-bin", str(empty), "drill", "--dir", str(backups), "--metrics", str(metrics)])
+    assert code == 1
+    assert "restore_drill_success 0" in metrics.read_text()
+
+
+def test_a_heartbeat_without_a_time_zone_is_a_failure_not_a_crash(source: str, pg_bin: Path, tmp_path: Path) -> None:
+    backup(source, tmp_path, pg_bin)
+    report = drill(tmp_path, pg_bin, heartbeat_sql="select max(ts)::timestamp from drill_heartbeat")
+    assert report.failures == ["cannot measure data age: the heartbeat query must return a timestamptz"]

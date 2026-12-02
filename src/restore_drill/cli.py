@@ -10,7 +10,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from restore_drill.drill import backup, drill, write_metrics
+from restore_drill.drill import Report, backup, drill, write_metrics
 
 UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 
@@ -55,7 +55,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.checks:
         lines = (line.strip() for line in args.checks.read_text().splitlines())
         checks = [line for line in lines if line and not line.startswith("--")]
-    report = drill(args.dir, bin_dir, checks, args.heartbeat, args.max_data_age, args.max_restore_time)
+    try:
+        report = drill(args.dir, bin_dir, checks, args.heartbeat, args.max_data_age, args.max_restore_time)
+    except Exception as e:  # a crash is a failed drill: page now, not 26 h later when no metrics arrived
+        report = Report(failures=[f"drill crashed: {type(e).__name__}: {e}"])
     if args.metrics:
         write_metrics(report, args.metrics)
     print(json.dumps(dataclasses.asdict(report), indent=2))
