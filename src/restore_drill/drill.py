@@ -168,7 +168,9 @@ def _drill(
             except psycopg.Error as e:
                 newest = None
                 report.failures.append(f"cannot measure data age: {e}".strip())
-            if newest and newest[0]:
+            if newest and not (isinstance(newest[0], datetime) and newest[0].tzinfo):
+                report.failures.append("cannot measure data age: the heartbeat query must return a timestamptz")
+            elif newest and newest[0]:
                 report.data_age_seconds = round((datetime.now(UTC) - newest[0]).total_seconds())
                 if report.data_age_seconds > max_age:
                     report.failures.append(
