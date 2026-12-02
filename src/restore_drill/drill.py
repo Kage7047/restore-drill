@@ -16,7 +16,7 @@ from pathlib import Path
 
 import psycopg
 from psycopg import sql
-from psycopg.conninfo import conninfo_to_dict
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 TABLES = """
 select format('%I.%I', n.nspname, c.relname)
@@ -24,14 +24,14 @@ from pg_class c join pg_namespace n on n.oid = c.relnamespace
 where c.relkind = 'r' and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg_toast%'
 order by 1
 """
-PG_ENV = {"host": "PGHOST", "port": "PGPORT", "user": "PGUSER", "password": "PGPASSWORD", "dbname": "PGDATABASE",
-          "sslmode": "PGSSLMODE"}  # fmt: skip
 
 
-def pg_env(dsn: str) -> dict[str, str]:
-    """Connection settings for pg_dump as environment variables, so a password never shows up in `ps`."""
+def pg_dump_conn(dsn: str) -> tuple[str, dict[str, str]]:
+    """The DSN without its password, plus an environment holding it, so a password never shows up in `ps`."""
     params = conninfo_to_dict(dsn)
-    return {**os.environ, **{PG_ENV[k]: str(v) for k, v in params.items() if k in PG_ENV}}
+    password = params.pop("password", None)
+    env = {**os.environ, "PGPASSWORD": str(password)} if password is not None else dict(os.environ)
+    return make_conninfo("", **params), env
 
 
 def sha256(path: Path) -> str:
@@ -49,16 +49,26 @@ def count(conn: psycopg.Connection, table: str) -> int:
 
 def backup(dsn: str, out_dir: Path, pg_bin: Path, dump_args: Sequence[str] = ()) -> Path:
     """pg_dump the database plus a manifest of exact row counts taken from the same snapshot."""
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     dump, manifest = out_dir / f"{stamp}.dump", out_dir / f"{stamp}.manifest.json"
     with psycopg.connect(dsn) as conn:
         conn.execute("set transaction isolation level repeatable read, read only")
         snapshot = conn.execute("select pg_export_snapshot()").fetchall()[0][0]
         # pg_dump reads the same snapshot, so the counts below describe exactly what it dumps
+        conninfo, env = pg_dump_conn(dsn)
+        # the dump holds all the data: create it 0600 first, pg_dump keeps the mode when it opens the file
+        os.close(os.open(f"{dump}.tmp", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
         subprocess.run(  # noqa: S603
-            [pg_bin / "pg_dump", "--format=custom", f"--snapshot={snapshot}", f"--file={dump}.tmp", *dump_args],
-            env=pg_env(dsn),
+            [
+                pg_bin / "pg_dump",
+                "--format=custom",
+                f"--snapshot={snapshot}",
+                f"--file={dump}.tmp",
+                *dump_args,
+                conninfo,
+            ],
+            env=env,
             check=True,
         )
         tables = {t: count(conn, t) for (t,) in conn.execute(TABLES).fetchall()}
@@ -71,7 +81,7 @@ def backup(dsn: str, out_dir: Path, pg_bin: Path, dump_args: Sequence[str] = ())
 
 @contextlib.contextmanager
 def cluster(pg_bin: Path) -> Iterator[str]:
-    """A throwaway Postgres listening on a Unix socket only (no TCP), deleted afterwards. Yields its DSN."""
+    """A throwaway Postgres on a Unix socket only (no TCP), deleted afterwards. Yields an unprivileged DSN."""
     # under /tmp: a Unix socket path must fit in 107 bytes, and $TMPDIR can be longer
     with tempfile.TemporaryDirectory(prefix="rd-", dir="/tmp") as tmp:
         data = Path(tmp) / "data"
@@ -79,8 +89,14 @@ def cluster(pg_bin: Path) -> Iterator[str]:
         subprocess.run([pg_bin / "initdb", "-D", data, "-U", "drill", "--auth=trust", "-E", "UTF8", "--no-sync"], **run)  # type: ignore[call-overload]  # noqa: S603
         opts = f"-c listen_addresses='' -c unix_socket_directories={tmp} -c fsync=off"
         subprocess.run([pg_bin / "pg_ctl", "-D", data, "-w", "-o", opts, "-l", Path(tmp) / "log", "start"], **run)  # type: ignore[call-overload]  # noqa: S603
+        admin = f"host={tmp} user=drill dbname=postgres"
+        with psycopg.connect(admin, autocommit=True) as conn:
+            conn.execute("create role restorer login nosuperuser nocreaterole nocreatedb")
+            conn.execute("create database restored owner restorer")
         try:
-            yield f"host={tmp} user=drill dbname=postgres"
+            # a dump runs code while it restores (index expressions, defaults, triggers); as a superuser that
+            # code could reach the shell with COPY ... TO PROGRAM, so everything after this runs as `restorer`
+            yield f"host={tmp} user=restorer dbname=restored"
         finally:
             subprocess.run([pg_bin / "pg_ctl", "-D", data, "-m", "immediate", "stop"], capture_output=True)  # noqa: S603
 

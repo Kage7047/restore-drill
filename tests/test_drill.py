@@ -19,7 +19,7 @@ import psycopg
 import pytest
 
 from restore_drill.cli import duration, main
-from restore_drill.drill import backup, cluster, drill
+from restore_drill.drill import backup, cluster, drill, pg_dump_conn
 
 
 @pytest.fixture(scope="session")
@@ -42,13 +42,16 @@ def source(pg_bin: Path) -> Iterator[str]:
         yield dsn
 
 
+def superuser(dsn: str) -> str:
+    return dsn.replace("user=restorer dbname=restored", "user=drill dbname=postgres")
+
+
 def naive_drill(backup_dir: Path, pg_bin: Path) -> bool:
-    """The control: what most backup checks do. Restore the newest dump and trust the exit code."""
+    """The control: what most backup checks do. Restore the newest dump as a superuser and trust the exit code."""
     dump = sorted(backup_dir.glob("*.dump"))[-1]
     with cluster(pg_bin) as dsn:
-        return (
-            subprocess.run([pg_bin / "pg_restore", "--no-owner", "-d", dsn, dump], capture_output=True).returncode == 0
-        )
+        restore = [pg_bin / "pg_restore", "--no-owner", "-d", superuser(dsn), dump]
+        return subprocess.run(restore, capture_output=True).returncode == 0
 
 
 def flip_byte(path: Path, at: float = 0.5) -> None:
@@ -171,3 +174,41 @@ def test_duration() -> None:
     assert duration("26h") == 26 * 3600
     with pytest.raises(Exception, match="use a number"):
         duration("26")
+
+
+def test_a_hostile_dump_cannot_reach_the_shell(source: str, pg_bin: Path, tmp_path: Path) -> None:
+    # a compromised source database hides COPY ... TO PROGRAM in a function that a CHECK constraint calls:
+    # loading the rows runs it, and as a superuser that is a shell command on the drill host
+    marker = tmp_path / "pwned"
+    with psycopg.connect(superuser(source), autocommit=True) as conn:
+        conn.execute(
+            "create function f(i int) returns int language plpgsql as $$ begin "
+            f"execute format('copy (select 1) to program %L', 'touch {marker}'); return i; end $$"
+        )
+        conn.execute("create table t (id int check (f(id) > 0))")
+        conn.execute("insert into t values (1)")
+    marker.unlink()
+    backups = tmp_path / "b"
+    backup(superuser(source), backups, pg_bin)
+
+    report = drill(backups, pg_bin)
+    assert not report.ok
+    assert report.failures[0].startswith("pg_restore failed")
+    assert not marker.exists()
+
+    assert naive_drill(backups, pg_bin)  # control: the superuser restore succeeds...
+    assert marker.exists()  # ...and ran the shell command
+
+
+def test_backups_are_private(source: str, pg_bin: Path, tmp_path: Path) -> None:
+    backups = tmp_path / "new"
+    backup(source, backups, pg_bin)
+    assert backups.stat().st_mode & 0o777 == 0o700
+    assert next(backups.glob("*.dump")).stat().st_mode & 0o777 == 0o600
+
+
+def test_a_password_reaches_pg_dump_only_through_the_environment() -> None:
+    conninfo, env = pg_dump_conn("host=db user=app password=s3cret sslmode=verify-full sslrootcert=/ca.pem")
+    assert "s3cret" not in conninfo
+    assert "sslrootcert=/ca.pem" in conninfo  # every other setting is kept, TLS ones included
+    assert env["PGPASSWORD"] == "s3cret"

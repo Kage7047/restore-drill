@@ -43,6 +43,7 @@ trust that `pg_restore` exited 0.
 | dumped a replica that stopped replicating 3 days ago | ✅ passes | ❌ `newest data is 72.0 h old (limit 26.0 h)` |
 | no heartbeat table, so the data age is unknown | ✅ passes | ❌ fails: unproven is not proven |
 | an invariant in `checks.sql` broken | ✅ passes | ❌ `check failed: ...` |
+| hostile dump: `COPY ... TO PROGRAM` in a function a `CHECK` constraint calls | ✅ passes, **and runs the shell command** | ❌ restore refused: it runs as an unprivileged role |
 
 A backup is complete only once its manifest is written (dump, then manifest, each renamed into place
 atomically). The drill uses the newest complete backup, so a job that died halfway shows up as older data,
@@ -70,8 +71,18 @@ dumps a stale replica, produces a file that restores cleanly every night.
 Metrics: `restore_drill_success`, `restore_drill_last_run_timestamp_seconds`, `restore_drill_restore_seconds`,
 `restore_drill_data_age_seconds`.
 
-Passwords: `backup` passes connection settings to pg_dump through environment variables, never on the
-command line, so they do not show up in `ps`. Prefer `~/.pgpass` or peer authentication over a password in the DSN.
+## Security
+
+- **The restore runs as an unprivileged role**, never as a superuser. A dump runs code while it restores
+  (`CHECK` constraints, index expressions, defaults). If the source database is compromised, that code could
+  use `COPY ... TO PROGRAM` to run commands on the drill host. A test plants exactly that: restoring as a
+  superuser runs the command, and restore-drill refuses the dump.
+- Backups are private: the backup directory is created `0700`, and each dump is created `0600` before
+  pg_dump writes to it.
+- pg_dump gets the DSN without its password, so every setting is kept, TLS ones included (`sslmode`,
+  `sslrootcert`, `channel_binding`). The password goes through `PGPASSWORD`, never the command line, so it
+  does not show up in `ps`. Prefer `~/.pgpass` or peer authentication.
+- The throwaway server listens on a Unix socket in a private temporary directory, with no TCP port.
 
 ## Limits
 
@@ -80,6 +91,8 @@ command line, so they do not show up in `ps`. Prefer `~/.pgpass` or peer authent
 - The throwaway server needs free disk space about the size of the restored database, in `/tmp`.
 - The restore time measured here is on the drill host. A real recovery also needs a server provisioned,
   DNS changed and the application restarted. Treat it as a lower bound.
+- A dump that needs a superuser to restore, for example one with an untrusted extension, fails the drill.
+  That is deliberate. Restore it by hand on an isolated host.
 - Roles and grants are not restored (`--no-owner --no-acl`), so checks that depend on them do not apply.
   Back up roles separately with `pg_dumpall --roles-only`.
 
