@@ -1,0 +1,13 @@
+groups:
+  - name: restore-drill
+    rules:
+      - alert: RestoreDrillFailed
+        expr: restore_drill_success == 0
+        labels: { severity: page }
+        annotations:
+          summary: "The newest backup did not pass its restore drill: run `restore-drill drill` by hand to see why"
+      - alert: RestoreDrillNotRunning
+        expr: time() - restore_drill_last_run_timestamp_seconds > 26 * 3600
+        labels: { severity: page }
+        annotations:
+          summary: "No restore drill in 26 hours: the timer or the host is down, so backups are unproven"
