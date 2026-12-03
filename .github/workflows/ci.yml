@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: astral-sh/setup-uv@v10.4.0
       - run: uv venv && uv pip install -e ".[dev]"
       - run: echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - run: ruff check --output-format github .
@@ -40,6 +40,6 @@ jobs:
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
           sudo apt-get install -y --no-install-recommends postgresql-${{ matrix.postgres }}
           "$RESTORE_DRILL_PG_BIN/postgres" --version
-      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: astral-sh/setup-uv@v10.4.0
       - run: uv venv && uv pip install -e ".[dev]"
       - run: .venv/bin/pytest -v
