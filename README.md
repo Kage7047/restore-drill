@@ -1,5 +1,7 @@
 # restore-drill
 
+[![ci](https://github.com/Kage7047/restore-drill/actions/workflows/ci.yml/badge.svg)](https://github.com/Kage7047/restore-drill/actions/workflows/ci.yml)
+
 A backup you have never restored is a hope, not a backup. `restore-drill` takes Postgres backups with a manifest,
 then proves that the newest backup restores. It restores the dump into a throwaway server and checks the
 result. It reports the restore time and the age of the newest data, and exports both as Prometheus metrics.
